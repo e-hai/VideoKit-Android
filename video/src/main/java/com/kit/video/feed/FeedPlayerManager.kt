@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.annotation.RawRes
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -17,18 +18,19 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.ui.PlayerView
 
 /**
  * 竖滑 Feed 播放管理器 (带 Preload Queue 后台队列预加载与生命周期超时防护)：
  * 1. 响应 ON_PAUSE/ON_STOP 时仅暂停播放 (pause)，防止频发 release 触发 ExoTimeoutException。
- * 2. 仅在 ON_DESTROY 时释放资源，并加上 try-catch 防护，保障模拟器与低端机绝不崩溃。
+ * 2. 仅在 ON_DESTROY 或显式 [destroy] 时释放资源，并加上 try-catch 防护，保障模拟器与低端机绝不崩溃。
  * 3. 支持静默队列预加载下一个视频 2MB 数据，沉降后即刻 0ms 闪电起播。
+ * 4. **宿主必须在页面或实例销毁时调用 [destroy]（例如 Compose 的 `DisposableEffect.onDispose`），
+ *    否则管理器会一直持有 [Lifecycle] 与 Media3 资源导致泄漏。**
  */
 @OptIn(UnstableApi::class)
 class FeedPlayerManager(
-    lifecycleOwner: LifecycleOwner,
+    private val lifecycleOwner: LifecycleOwner,
     private val context: Context,
     private val loop: Boolean = true,
     private val listener: Player.Listener? = null
@@ -37,38 +39,41 @@ class FeedPlayerManager(
     private var videoView: PlayerView? = null
     private var player: ExoPlayer? = null
     private var lastMediaSource: MediaSource? = null
+    private var isDestroyed = false
 
-    private val loadControl: LoadControl = DefaultLoadControl.Builder()
+    @VisibleForTesting
+    internal val loadControl: LoadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
             DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
             DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
             0,
             DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS
         )
-        .setAllocator(DefaultAllocator(true, 16))
         .build()
 
-    init {
-        val lifecycleObserver = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
-                    if (player == null) {
-                        initializePlayer()
-                    } else {
-                        player?.playWhenReady = true
-                    }
-                    videoView?.onResume()
+    private val lifecycleObserver = LifecycleEventObserver { _, event ->
+        when (event) {
+            Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
+                if (isDestroyed) return@LifecycleEventObserver
+                if (player == null) {
+                    initializePlayer()
+                } else {
+                    player?.playWhenReady = true
                 }
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                    videoView?.onPause()
-                    player?.pause()
-                }
-                Lifecycle.Event.ON_DESTROY -> {
-                    releasePlayer()
-                }
-                else -> {}
+                videoView?.onResume()
             }
+            Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                videoView?.onPause()
+                player?.pause()
+            }
+            Lifecycle.Event.ON_DESTROY -> {
+                destroy()
+            }
+            else -> {}
         }
+    }
+
+    init {
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
     }
 
@@ -133,13 +138,37 @@ class FeedPlayerManager(
         }
     }
 
+    /**
+     * 显式销毁管理器：从 [Lifecycle] 移除观察者、释放底层 ExoPlayer，并清空 View 与媒体源引用。
+     *
+     * 本方法幂等，重复调用安全且不会抛出异常。
+     * 宿主必须在页面/实例销毁时调用 `destroy()`（例如 Compose 的 `DisposableEffect.onDispose`），
+     * 否则将持续持有 [LifecycleOwner] 与 Media3 资源并引发内存泄漏。
+     */
+    fun destroy() {
+        if (isDestroyed) return
+        isDestroyed = true
+        try {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+        } catch (e: Throwable) {
+            Log.e(TAG, "移除 LifecycleObserver 失败: ${e.message}", e)
+        }
+        releasePlayer()
+        videoView?.player = null
+        videoView = null
+        currentCoverView = null
+        lastMediaSource = null
+    }
+
     fun playVideoFromCoverView(coverView: FeedCoverPlayerView, videoUrl: String) {
+        if (isDestroyed) return
         currentCoverView = coverView
         coverView.resetPlayerState()
         playVideoFromUrl(coverView.playerView, videoUrl)
     }
 
     fun playVideoFromCoverViewRaw(coverView: FeedCoverPlayerView, @RawRes rawRes: Int) {
+        if (isDestroyed) return
         currentCoverView = coverView
         coverView.resetPlayerState()
         playVideoFromRaw(coverView.playerView, rawRes)
@@ -156,6 +185,7 @@ class FeedPlayerManager(
     }
 
     fun playVideoFromMediaSource(newPlayerView: PlayerView, newMediaSource: MediaSource) {
+        if (isDestroyed) return
         if (player == null) {
             initializePlayer()
         }

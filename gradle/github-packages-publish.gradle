@@ -15,7 +15,7 @@ apply plugin: 'maven-publish'
 def resolvePublishVersion = {
     def fromEnv = providers.environmentVariable("VERSION").orNull
     def fromProp = providers.gradleProperty("VERSION_NAME").orNull
-    def raw = (fromEnv != null && !fromEnv.trim().isEmpty()) ? fromEnv.trim() : (fromProp ?: "1.0.1")
+    def raw = (fromEnv != null && !fromEnv.trim().isEmpty()) ? fromEnv.trim() : (fromProp ?: "1.0.2")
     return raw.replaceFirst(/^refs\/tags\//, "").replaceFirst(/^[vV]/, "")
 }
 

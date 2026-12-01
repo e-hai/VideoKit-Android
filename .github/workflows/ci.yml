@@ -42,6 +42,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Run unit tests
+        run: ./gradlew :video:test --no-daemon --stacktrace
+
       - name: Build all modules (video, video-ffmpeg, sample)
         run: ./gradlew :video:assembleDebug :video-ffmpeg:assembleDebug :sample:assembleDebug --no-daemon --stacktrace
 

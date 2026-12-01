@@ -1,7 +1,7 @@
 # VideoKit-Android 🎬
 
 [![Release](https://img.shields.io/github/v/release/e-hai/VideoKit-Android?color=blue&label=Release)](https://github.com/e-hai/VideoKit-Android/releases)
-[![GitHub Packages](https://img.shields.io/badge/GitHub%20Packages-1.0.1-blue?logo=github)](https://github.com/e-hai/VideoKit-Android/packages)
+[![GitHub Packages](https://img.shields.io/badge/GitHub%20Packages-1.0.2-blue?logo=github)](https://github.com/e-hai/VideoKit-Android/packages)
 [![Android CI](https://github.com/e-hai/VideoKit-Android/actions/workflows/ci.yml/badge.svg)](https://github.com/e-hai/VideoKit-Android/actions/workflows/ci.yml)
 [![Android AGP](https://img.shields.io/badge/AGP-9.3.1-brightgreen.svg)](https://developer.android.com/studio/releases/gradle-plugin)
 [![Gradle](https://img.shields.io/badge/Gradle-9.5.0-blue.svg)](https://gradle.org)
@@ -149,10 +149,10 @@ dependencyResolutionManagement {
 ```kotlin
 dependencies {
     // 1. 【核心 SDK】包含 Feed 竖滑、VOD 点播、Clip 剪辑、1GB LRU 缓存与双向预加载队列
-    implementation("com.github.e-hai:video:1.0.1")
+    implementation("com.github.e-hai:video:1.0.2")
 
     // 2. 【可选 · FFmpeg 独立软解扩展】基于 OpenGL ES 3.0 GPU 着色器的软解渲染引擎（按需引入，杜绝体积虚胖）
-    implementation("com.github.e-hai:video-ffmpeg:1.0.1")
+    implementation("com.github.e-hai:video-ffmpeg:1.0.2")
 }
 ```
 
@@ -160,10 +160,10 @@ dependencies {
 ```groovy
 dependencies {
     // 1. 【核心 SDK】
-    implementation 'com.github.e-hai:video:1.0.1'
+    implementation 'com.github.e-hai:video:1.0.2'
 
     // 2. 【可选 · FFmpeg 独立软解扩展】
-    implementation 'com.github.e-hai:video-ffmpeg:1.0.1'
+    implementation 'com.github.e-hai:video-ffmpeg:1.0.2'
 }
 ```
 
@@ -171,8 +171,8 @@ dependencies {
 > | 变更项 | 原 JitPack 配置 | 新 GitHub Packages 配置 |
 > | :--- | :--- | :--- |
 > | **仓库源** | `https://jitpack.io` | `https://maven.pkg.github.com/e-hai/VideoKit-Android` + `read:packages` 凭证 |
-> | **核心库坐标** | `com.github.e-hai.VideoKit-Android:video:1.0.0` | `com.github.e-hai:video:1.0.1` |
-> | **软解库坐标** | `com.github.e-hai.VideoKit-Android:video-ffmpeg:1.0.0` | `com.github.e-hai:video-ffmpeg:1.0.1` |
+> | **核心库坐标** | `com.github.e-hai.VideoKit-Android:video:1.0.0` | `com.github.e-hai:video:1.0.2` |
+> | **软解库坐标** | `com.github.e-hai.VideoKit-Android:video-ffmpeg:1.0.0` | `com.github.e-hai:video-ffmpeg:1.0.2` |
 
 > **环境要求**：`minSdk = 24`（Android 7.0+），Java 17+，推荐 Gradle Kotlin/Groovy BOM 兼容性与 `compileSdk = 35+`。
 
@@ -241,6 +241,13 @@ fun MyShortVideoFeed(videoUrls: List<String>) {
     // 1. 初始化短视频播放管理器（已内置 ExoTimeoutException 生命周期防护）
     val feedManager = remember(lifecycleOwner, context) {
         FeedPlayerManager(lifecycleOwner, context)
+    }
+
+    // 页面或实例离开组合时显式销毁，释放 LifecycleObserver 与 Media3 资源
+    DisposableEffect(feedManager) {
+        onDispose {
+            feedManager.destroy()
+        }
     }
 
     val pagerState = rememberPagerState(pageCount = { videoUrls.size })

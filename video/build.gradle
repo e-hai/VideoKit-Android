@@ -41,6 +41,10 @@ android {
             withSourcesJar()
         }
     }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -88,4 +92,7 @@ dependencies {
     implementation libs.androidx.compose.lifecycle
     debugImplementation libs.androidx.compose.ui.tooling
     debugImplementation libs.androidx.compose.ui.test.manifest
+
+    testImplementation libs.junit
+    testImplementation libs.androidx.lifecycle.runtime.ktx
 }
