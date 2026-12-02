@@ -40,6 +40,7 @@ class FeedPlayerManager(
     private var player: ExoPlayer? = null
     private var lastMediaSource: MediaSource? = null
     private var isDestroyed = false
+    private var playbackSpeed: Float = 1f
 
     @VisibleForTesting
     internal val loadControl: LoadControl = DefaultLoadControl.Builder()
@@ -93,6 +94,7 @@ class FeedPlayerManager(
             newPlayer.setMediaSource(it)
             newPlayer.prepare()
         }
+        newPlayer.setPlaybackSpeed(playbackSpeed)
 
         newPlayer.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
@@ -192,6 +194,7 @@ class FeedPlayerManager(
         player?.let {
             it.setMediaSource(newMediaSource)
             it.prepare()
+            it.setPlaybackSpeed(playbackSpeed)
             PlayerView.switchTargetView(it, videoView, newPlayerView)
         }
         lastMediaSource = newMediaSource
@@ -216,6 +219,29 @@ class FeedPlayerManager(
 
     val exoPlayer: ExoPlayer? get() = player
 
+    /**
+     * 当前设定的 Feed 播放倍速（默认 `1.0f`，有效范围 `0.5f..3.0f`）。
+     */
+    val currentSpeed: Float get() = playbackSpeed
+
+    /**
+     * 设置 Feed 播放倍速，自动将输入 clamp 至 `0.5f..3.0f`，并在换集及播放器重建后持续生效。
+     * 宿主可直接调用此 API 替代直接操作底层 `ExoPlayer.setPlaybackSpeed`。
+     * - 非有限值（`NaN` / `Infinity`）或 `<= 0f` 会被忽略并打印告警日志；
+     * - 管理器已销毁时直接忽略；
+     * - 当底层 `ExoPlayer` 尚未创建时仅记录目标倍速，不会强行创建播放器。
+     */
+    fun setSpeed(speed: Float) {
+        if (isDestroyed) return
+        if (!speed.isFinite() || speed <= 0f) {
+            Log.w(TAG, "忽略非法播放倍速: $speed")
+            return
+        }
+        val clamped = speed.coerceIn(MIN_SPEED, MAX_SPEED)
+        playbackSpeed = clamped
+        player?.setPlaybackSpeed(clamped)
+    }
+
     fun seekTo(positionMs: Long) {
         player?.seekTo(positionMs.coerceAtLeast(0))
     }
@@ -238,5 +264,7 @@ class FeedPlayerManager(
 
     companion object {
         private const val TAG = "FeedPlayerManager"
+        private const val MIN_SPEED = 0.5f
+        private const val MAX_SPEED = 3.0f
     }
 }

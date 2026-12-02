@@ -74,4 +74,82 @@ class FeedPlayerManagerTest {
         manager.loadControl.onReleased(PlayerId.UNSET)
         manager.destroy()
     }
+
+    @Test
+    fun defaultSpeed_isOne() {
+        val owner = TestLifecycleOwner()
+        owner.registry.currentState = Lifecycle.State.CREATED
+        val manager = FeedPlayerManager(owner, ContextWrapper(null))
+
+        assertEquals(1.0f, manager.currentSpeed, 0f)
+        assertNull(manager.exoPlayer)
+
+        manager.destroy()
+    }
+
+    @Test
+    fun setSpeed_updatesCurrentSpeedWithoutCreatingPlayer() {
+        val owner = TestLifecycleOwner()
+        owner.registry.currentState = Lifecycle.State.CREATED
+        val manager = FeedPlayerManager(owner, ContextWrapper(null))
+
+        manager.setSpeed(2f)
+        assertEquals(2.0f, manager.currentSpeed, 0f)
+        assertNull(manager.exoPlayer)
+
+        manager.destroy()
+    }
+
+    @Test
+    fun setSpeed_clampsOutOfRangeValues() {
+        val owner = TestLifecycleOwner()
+        owner.registry.currentState = Lifecycle.State.CREATED
+        val manager = FeedPlayerManager(owner, ContextWrapper(null))
+
+        manager.setSpeed(0.1f)
+        assertEquals(0.5f, manager.currentSpeed, 0f)
+
+        manager.setSpeed(4f)
+        assertEquals(3.0f, manager.currentSpeed, 0f)
+
+        manager.destroy()
+    }
+
+    @Test
+    fun setSpeed_ignoresNonFiniteAndNonPositiveValues() {
+        val owner = TestLifecycleOwner()
+        owner.registry.currentState = Lifecycle.State.CREATED
+        val manager = FeedPlayerManager(owner, ContextWrapper(null))
+
+        manager.setSpeed(1.5f)
+        manager.setSpeed(Float.NaN)
+        assertEquals(1.5f, manager.currentSpeed, 0f)
+
+        manager.setSpeed(Float.POSITIVE_INFINITY)
+        assertEquals(1.5f, manager.currentSpeed, 0f)
+
+        manager.setSpeed(Float.NEGATIVE_INFINITY)
+        assertEquals(1.5f, manager.currentSpeed, 0f)
+
+        manager.setSpeed(0f)
+        assertEquals(1.5f, manager.currentSpeed, 0f)
+
+        manager.setSpeed(-1f)
+        assertEquals(1.5f, manager.currentSpeed, 0f)
+
+        manager.destroy()
+    }
+
+    @Test
+    fun setSpeed_afterDestroy_doesNotThrowAndDoesNotMutate() {
+        val owner = TestLifecycleOwner()
+        owner.registry.currentState = Lifecycle.State.CREATED
+        val manager = FeedPlayerManager(owner, ContextWrapper(null))
+
+        manager.setSpeed(1.5f)
+        manager.destroy()
+
+        manager.setSpeed(2.5f)
+        assertEquals(1.5f, manager.currentSpeed, 0f)
+    }
 }

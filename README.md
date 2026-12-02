@@ -1,7 +1,7 @@
 # VideoKit-Android 🎬
 
 [![Release](https://img.shields.io/github/v/release/e-hai/VideoKit-Android?color=blue&label=Release)](https://github.com/e-hai/VideoKit-Android/releases)
-[![GitHub Packages](https://img.shields.io/badge/GitHub%20Packages-1.0.2-blue?logo=github)](https://github.com/e-hai/VideoKit-Android/packages)
+[![GitHub Packages](https://img.shields.io/badge/GitHub%20Packages-1.0.3-blue?logo=github)](https://github.com/e-hai/VideoKit-Android/packages)
 [![Android CI](https://github.com/e-hai/VideoKit-Android/actions/workflows/ci.yml/badge.svg)](https://github.com/e-hai/VideoKit-Android/actions/workflows/ci.yml)
 [![Android AGP](https://img.shields.io/badge/AGP-9.3.1-brightgreen.svg)](https://developer.android.com/studio/releases/gradle-plugin)
 [![Gradle](https://img.shields.io/badge/Gradle-9.5.0-blue.svg)](https://gradle.org)
@@ -149,10 +149,10 @@ dependencyResolutionManagement {
 ```kotlin
 dependencies {
     // 1. 【核心 SDK】包含 Feed 竖滑、VOD 点播、Clip 剪辑、1GB LRU 缓存与双向预加载队列
-    implementation("com.github.e-hai:video:1.0.2")
+    implementation("com.github.e-hai:video:1.0.3")
 
     // 2. 【可选 · FFmpeg 独立软解扩展】基于 OpenGL ES 3.0 GPU 着色器的软解渲染引擎（按需引入，杜绝体积虚胖）
-    implementation("com.github.e-hai:video-ffmpeg:1.0.2")
+    implementation("com.github.e-hai:video-ffmpeg:1.0.3")
 }
 ```
 
@@ -160,10 +160,10 @@ dependencies {
 ```groovy
 dependencies {
     // 1. 【核心 SDK】
-    implementation 'com.github.e-hai:video:1.0.2'
+    implementation 'com.github.e-hai:video:1.0.3'
 
     // 2. 【可选 · FFmpeg 独立软解扩展】
-    implementation 'com.github.e-hai:video-ffmpeg:1.0.2'
+    implementation 'com.github.e-hai:video-ffmpeg:1.0.3'
 }
 ```
 
@@ -171,8 +171,8 @@ dependencies {
 > | 变更项 | 原 JitPack 配置 | 新 GitHub Packages 配置 |
 > | :--- | :--- | :--- |
 > | **仓库源** | `https://jitpack.io` | `https://maven.pkg.github.com/e-hai/VideoKit-Android` + `read:packages` 凭证 |
-> | **核心库坐标** | `com.github.e-hai.VideoKit-Android:video:1.0.0` | `com.github.e-hai:video:1.0.2` |
-> | **软解库坐标** | `com.github.e-hai.VideoKit-Android:video-ffmpeg:1.0.0` | `com.github.e-hai:video-ffmpeg:1.0.2` |
+> | **核心库坐标** | `com.github.e-hai.VideoKit-Android:video:1.0.0` | `com.github.e-hai:video:1.0.3` |
+> | **软解库坐标** | `com.github.e-hai.VideoKit-Android:video-ffmpeg:1.0.0` | `com.github.e-hai:video-ffmpeg:1.0.3` |
 
 > **环境要求**：`minSdk = 24`（Android 7.0+），Java 17+，推荐 Gradle Kotlin/Groovy BOM 兼容性与 `compileSdk = 35+`。
 
@@ -317,6 +317,17 @@ fun MyShortVideoFeed(videoUrls: List<String>) {
         )
     }
 }
+```
+
+#### Feed 播放倍速控制 API (`1.0.3+`)
+`FeedPlayerManager` 提供原生倍速接口，宿主现在可以直接调用 `setSpeed` / `currentSpeed` 替代直接操作底层 `ExoPlayer.setPlaybackSpeed` 的临时路径：
+
+```kotlin
+// 设置播放倍速（默认 1.0f，自动 clamp 至 0.5f..3.0f；非法值如 NaN/Infinity/<=0f 自动忽略）
+feedManager.setSpeed(1.5f)
+
+// 读取当前有效倍速（切集 setMediaSource 与 ON_START/ON_RESUME 重建后自动保持，不再回落 1.0f）
+val current = feedManager.currentSpeed
 ```
 
 ---
