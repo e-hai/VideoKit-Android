@@ -15,10 +15,11 @@ VideoKit-Android/
 ├── sample/                # Single-Activity (MainActivity) + Compose 多路由 App 示例模块
 ├── video/                 # VideoKit Core SDK 核心库 (GitHub Packages: com.github.e-hai:video)
 │   └── com.kit.video/
-│       ├── feed/          # 竖滑信息流 Feed（Cover / Preload / Breathing Line / Pager Settlement / MicroProgressBar）
-│       ├── vod/           # 沉浸点播 VOD（Overlay / Gestures / Speed / PiP / Danmaku / Subtitles / Quality / Resume / Lock）
+│       ├── VideoPlayerModels.kt # 统一策略枚举 (VideoScaleMode / AudioPolicy / VideoPlaybackState / VideoSurfaceType / VideoPlayerError)
+│       ├── feed/          # Feed 播放 (FeedPlayerView / FeedPlayerManager / FeedMediaHelper / MicroProgressBar / [internal] FeedCoverPlayerView)
+│       ├── vod/           # 点播 VOD (VodPlayerView / VodPlayer / Overlay / Gestures / PiP / Danmaku / Subtitles / Quality / Resume / Lock / [internal] VodSurfaceHostView)
 │       ├── clip/          # 剪辑调参 Clip（ClipEngine / ClipParams / Timeline）
-│       ├── cache/         # 1GB LRU 磁盘缓存池与双向预拉取 (VideoCacheManager)
+│       ├── cache/         # 1GB LRU + 独立离线 Pin + download/removeCache/isFullyCached/cacheKeyResolver (VideoCacheManager)
 │       └── ui/            # 高阶播放控件 (PremiumBufferSlider 等)
 └── video-ffmpeg/          # 【独立软解扩展库】(GitHub Packages: com.github.e-hai:video-ffmpeg)
     ├── src/main/cpp/      # FFmpeg C/C++ NDK JNI + OpenGL ES 3.0 GPU 着色器软解渲染器 (libffmpeg_jni.so)
@@ -69,6 +70,12 @@ VideoKit-Android/
 - **ANativeWindow 线程安全锁**：JNI 层监听 Surface 生命周期，防止 Surface 销毁后继续渲染引发崩溃；
 - **LGPL 协议合规**：编译脚本指定 `--disable-gpl --enable-version3`，杜绝商业版权风险；
 - **软硬解无缝降级**：优先使用系统 MediaCodec 硬解，硬解异常时自动降级使用 FFmpeg 软解。
+
+### 2.5 2.0.0 统一公开 View 收敛、Headless 无 UI 模式与独立缓存隔离约束
+- **公开视图唯一入口**：Core SDK 对外仅暴露 Compose **`FeedPlayerView`** 与 **`VodPlayerView`**（均提供 `url` 声明式与 `FeedPlayerManager`/`VodPlayer` 受控式双重载）。`FeedCoverPlayerView` 与 `VodSurfaceHostView`（原 FrameLayout 版 `VodPlayerView`）均为 **`internal`**，禁止再对外新增第三套播放器 View。
+- **Headless 模式契约 (`showOverlay = false`)**：关闭全部 Overlay、字幕、弹幕、断点保存与 `OrientationEventListener`，不注册触摸/手势监听（保证外层卡片点击透传），且**严禁启动进度轮询协程**，仅保留事件驱动回调（`onStateChanged` / `onFirstFrameRendered` / `onError`）。
+- **独立实例化与音频策略**：`FeedPlayerManager` 支持无 `LifecycleOwner` (`lifecycleOwner = null`)，退出组合或停播必须幂等调用 `release()`。Feed 默认 `AudioPolicy.AMBIENT_MIX`（多实例混音不抢焦点）；VOD 默认 `AudioPolicy.EXCLUSIVE`。`FeedPlayerView` 默认使用 `videokit_player_view_texture.xml` (`TextureView`) 以兼容 Compose 圆角/滑屏。
+- **Pin 与 LRU 隔离红线 (`VideoCacheManager`)**：Pin 离线文件单独落盘于 `filesDir/videokit_pinned_cache`，绝不受 LRU 1GB 配额淘汰、`removeCache` 与 `clearCache(includePinned = false)` 清理；播放与下载均通过 `resolveCacheKey` (`explicit > cacheKeyResolver > url`) 定位；`.m3u8` / `.mpd` 显式返回 `CacheErrorCode.UNSUPPORTED_FORMAT`；仅真实全量可用或 Pin 时 `isFullyCached` 返回 `true`。
 
 ---
 

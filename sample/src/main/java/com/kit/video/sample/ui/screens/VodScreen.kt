@@ -63,7 +63,6 @@ import com.kit.video.ffmpeg.FfmpegRenderersFactory
 import com.kit.video.sample.media.SampleMediaCatalog
 import com.kit.video.sample.media.SampleVideo
 import com.kit.video.vod.VideoQuality
-import com.kit.video.vod.VodPlayer
 import com.kit.video.vod.VodPlayerView
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -90,7 +89,6 @@ fun VodScreen(
     var lastErrorText by remember { mutableStateOf<String?>(null) }
     var fallbackNotice by remember { mutableStateOf<String?>(null) }
 
-    var playerViewInstance by remember { mutableStateOf<VodPlayerView?>(null) }
     var selectedSpeed by remember { mutableFloatStateOf(1.0f) }
     var isLandscape by remember { mutableStateOf(false) }
 
@@ -161,7 +159,7 @@ fun VodScreen(
         modifier = Modifier.fillMaxSize(),
         color = Color.Black
     ) {
-        VodPlayer(
+        VodPlayerView(
             url = currentPlayUrl,
             title = currentVideoSource.name,
             renderersFactory = renderersFactory,
@@ -187,9 +185,6 @@ fun VodScreen(
                         "主源不可用，已切换备用地址 (${next + 1}/${currentVideoSource.urls.size})"
                     lastErrorText = null
                 }
-            },
-            onPlayerViewReady = { view ->
-                playerViewInstance = view
             },
             onFullscreenChanged = { landscape ->
                 isLandscape = landscape
@@ -267,7 +262,6 @@ fun VodScreen(
                 selectedSpeed = selectedSpeed,
                 onSelectSpeed = { speed ->
                     selectedSpeed = speed
-                    playerViewInstance?.setSpeed(speed)
                     showSpeedSheet = false
                 }
             )

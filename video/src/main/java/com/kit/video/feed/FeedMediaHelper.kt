@@ -5,13 +5,11 @@ import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.annotation.RawRes
-import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.RawResourceDataSource
 import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.kit.video.cache.VideoCacheManager
 
 /**
@@ -37,23 +35,37 @@ object FeedMediaHelper {
         return createProgressiveMediaSource(context, uri)
     }
 
-    fun createMediaSource(context: Context, uri: Uri): MediaSource {
-        return createProgressiveMediaSource(context, uri)
+    @JvmOverloads
+    fun createMediaSource(
+        context: Context,
+        uri: Uri,
+        cacheKey: String? = null
+    ): MediaSource {
+        return createProgressiveMediaSource(context, uri, cacheKey)
     }
 
-    private fun createProgressiveMediaSource(context: Context, uri: Uri): MediaSource {
-        return VideoCacheManager.createMediaSource(context, uri)
+    private fun createProgressiveMediaSource(
+        context: Context,
+        uri: Uri,
+        cacheKey: String? = null
+    ): MediaSource {
+        return VideoCacheManager.createMediaSource(context, uri, cacheKey)
     }
 
     /**
      * 后台异步线程预加载队列 (Preload Queue)
      */
-    fun preloadNextVideo(context: Context, videoUrl: String?) {
-        VideoCacheManager.preload(context, videoUrl)
+    @JvmOverloads
+    fun preloadNextVideo(
+        context: Context,
+        videoUrl: String?,
+        cacheKey: String? = null
+    ) {
+        VideoCacheManager.preload(context, videoUrl, cacheKey = cacheKey)
     }
 
     /**
-     * 🚀 工业级双向预加载队列 (Bidirectional Preload Queue)
+     * 双向预加载队列 (Bidirectional Preload Queue)
      */
     fun preloadBidirectional(context: Context, prevVideoUrl: String?, nextVideoUrl: String?) {
         VideoCacheManager.preloadBidirectional(context, prevVideoUrl, nextVideoUrl)

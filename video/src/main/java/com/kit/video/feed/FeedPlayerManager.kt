@@ -1,157 +1,376 @@
 package com.kit.video.feed
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.annotation.RawRes
-import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.ui.PlayerView
+import com.kit.video.AudioPolicy
+import com.kit.video.AudioPolicyCoordinator
+import com.kit.video.VideoPlaybackState
+import com.kit.video.VideoPlayerError
+import com.kit.video.VideoScaleMode
 
 /**
- * 竖滑 Feed 播放管理器 (带 Preload Queue 后台队列预加载与生命周期超时防护)：
- * 1. 响应 ON_PAUSE/ON_STOP 时仅暂停播放 (pause)，防止频发 release 触发 ExoTimeoutException。
- * 2. 仅在 ON_DESTROY 或显式 [destroy] 时释放资源，并加上 try-catch 防护，保障模拟器与低端机绝不崩溃。
- * 3. 支持静默队列预加载下一个视频 2MB 数据，沉降后即刻 0ms 闪电起播。
- * 4. **宿主必须在页面或实例销毁时调用 [destroy]（例如 Compose 的 `DisposableEffect.onDispose`），
- *    否则管理器会一直持有 [Lifecycle] 与 Media3 资源导致泄漏。**
+ * 工业级 Feed 通用播放控制器 (FeedPlayerManager)
+ *
+ * 1. 支持独立无 Lifecycle 绑定模式 (`lifecycleOwner = null`) 或随宿主生命周期安全托管；
+ * 2. 内置 `muted`、`loop`、`scaleMode`、`audioPolicy`（默认 [AudioPolicy.AMBIENT_MIX] 多实例混音不抢焦点）；
+ * 3. 提供统一事件驱动回调（[onStateChanged] / [onFirstFrameRendered] / [onError]），无任何轮询定时器；
+ * 4. Lifecycle 安全防护：`ON_PAUSE`/`ON_STOP` 仅调用 `pause()`；退出必须调用 [release]（或等价 [destroy]）防止 `ExoTimeoutException` 与资源泄漏。
  */
 @OptIn(UnstableApi::class)
 class FeedPlayerManager(
-    private val lifecycleOwner: LifecycleOwner,
+    private val lifecycleOwner: LifecycleOwner? = null,
     private val context: Context,
-    private val loop: Boolean = true,
+    loop: Boolean = true,
     private val listener: Player.Listener? = null
 ) {
-    private var currentCoverView: FeedCoverPlayerView? = null
-    private var videoView: PlayerView? = null
-    private var player: ExoPlayer? = null
-    private var lastMediaSource: MediaSource? = null
-    private var isDestroyed = false
-    private var playbackSpeed: Float = 1f
 
-    @VisibleForTesting
-    internal val loadControl: LoadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(
-            DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-            DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
-            0,
-            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS
-        )
+    /**
+     * 独立受控便捷构造器：不强制绑定 LifecycleOwner，适合列表卡片、多实例并发与后台预热。
+     */
+    @JvmOverloads
+    constructor(
+        context: Context,
+        loop: Boolean = true,
+        listener: Player.Listener? = null
+    ) : this(lifecycleOwner = null, context = context, loop = loop, listener = listener)
+
+    companion object {
+        private const val TAG = "FeedPlayerManager"
+    }
+
+    var exoPlayer: ExoPlayer? = null
+        private set
+
+    private val appContext: Context = context.applicationContext ?: context
+    private val audioCoordinator = AudioPolicyCoordinator(appContext)
+
+    private var videoView: PlayerView? = null
+    private var currentCoverView: FeedCoverPlayerView? = null
+    private var lastMediaSource: MediaSource? = null
+    var currentSpeed: Float = 1.0f
+        internal set
+    private var isFirstFrameRendered: Boolean = false
+    private var isDestroyed: Boolean = false
+
+    @Volatile
+    var playbackState: VideoPlaybackState = VideoPlaybackState.IDLE
+        private set
+
+    var isMuted: Boolean = false
+        set(value) {
+            field = value
+            exoPlayer?.volume = if (value) 0f else 1f
+            applyAudioPolicy()
+        }
+
+    var isLooping: Boolean = loop
+        set(value) {
+            field = value
+            exoPlayer?.repeatMode = if (value) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        }
+
+    var scaleMode: VideoScaleMode = VideoScaleMode.FILL
+        set(value) {
+            field = value
+            val resize = value.toMedia3ResizeMode()
+            videoView?.resizeMode = resize
+            currentCoverView?.setScaleMode(value)
+        }
+
+    var audioPolicy: AudioPolicy = AudioPolicy.AMBIENT_MIX
+        set(value) {
+            field = value
+            applyAudioPolicy()
+        }
+
+    var onStateChanged: ((VideoPlaybackState) -> Unit)? = null
+    var onFirstFrameRendered: (() -> Unit)? = null
+    var onError: ((VideoPlayerError) -> Unit)? = null
+
+    internal val loadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(1500, 15000, 300, 800)
+        .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 
     private val lifecycleObserver = LifecycleEventObserver { _, event ->
         when (event) {
-            Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
-                if (isDestroyed) return@LifecycleEventObserver
-                if (player == null) {
-                    initializePlayer()
-                } else {
-                    player?.playWhenReady = true
-                }
-                videoView?.onResume()
-            }
             Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                videoView?.onPause()
-                player?.pause()
+                pause()
             }
             Lifecycle.Event.ON_DESTROY -> {
-                destroy()
+                release()
             }
             else -> {}
         }
     }
 
     init {
-        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        lifecycleOwner?.lifecycle?.addObserver(lifecycleObserver)
     }
 
-    private fun initializePlayer() {
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setEnableDecoderFallback(true)
+    private fun emitState(newState: VideoPlaybackState) {
+        if (playbackState == newState) return
+        playbackState = newState
+        onStateChanged?.invoke(newState)
+    }
 
-        val newPlayer = ExoPlayer.Builder(context, renderersFactory)
-            .setLoadControl(loadControl)
-            .build()
-            .apply {
-                repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                playWhenReady = true
-            }
+    private fun applyAudioPolicy() {
+        val player = exoPlayer ?: return
+        val handleFocus = audioCoordinator.shouldExoHandleAudioFocus(audioPolicy, isMuted)
+        player.setAudioAttributes(audioCoordinator.media3AudioAttributes, handleFocus)
+        audioCoordinator.updatePlaybackFocus(audioPolicy, isMuted, player.playWhenReady)
+    }
 
-        lastMediaSource?.let {
-            newPlayer.setMediaSource(it)
-            newPlayer.prepare()
-        }
-        newPlayer.setPlaybackSpeed(playbackSpeed)
+    private fun initPlayerIfNeeded() {
+        if (exoPlayer == null && !isDestroyed) {
+            exoPlayer = ExoPlayer.Builder(appContext)
+                .setLoadControl(loadControl)
+                .build().apply {
+                    repeatMode = if (isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    volume = if (isMuted) 0f else 1f
+                    setAudioAttributes(
+                        audioCoordinator.media3AudioAttributes,
+                        audioCoordinator.shouldExoHandleAudioFocus(audioPolicy, isMuted)
+                    )
+                    addListener(object : Player.Listener {
+                        override fun onPlaybackStateChanged(state: Int) {
+                            when (state) {
+                                Player.STATE_IDLE -> {
+                                    emitState(VideoPlaybackState.IDLE)
+                                }
+                                Player.STATE_BUFFERING -> {
+                                    emitState(VideoPlaybackState.BUFFERING)
+                                    currentCoverView?.onVideoBufferingStart(isFirstFrameRendered)
+                                }
+                                Player.STATE_READY -> {
+                                    currentCoverView?.onVideoBufferingEnd()
+                                    emitState(if (playWhenReady) VideoPlaybackState.PLAYING else VideoPlaybackState.READY)
+                                }
+                                Player.STATE_ENDED -> {
+                                    currentCoverView?.onVideoBufferingEnd()
+                                    audioCoordinator.abandonDuckFocus()
+                                    emitState(VideoPlaybackState.ENDED)
+                                }
+                            }
+                            listener?.onPlaybackStateChanged(state)
+                        }
 
-        newPlayer.addListener(object : Player.Listener {
-            override fun onRenderedFirstFrame() {
-                Log.d(TAG, "onRenderedFirstFrame: 首帧已渲染，隐去 Center Loading 和 Cover")
-                currentCoverView?.onFirstFrameRendered()
-            }
+                        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                            audioCoordinator.updatePlaybackFocus(audioPolicy, isMuted, playWhenReady)
+                            val pState = this@FeedPlayerManager.playbackState
+                            if (pState == VideoPlaybackState.PLAYING || pState == VideoPlaybackState.PAUSED || pState == VideoPlaybackState.READY) {
+                                emitState(if (playWhenReady) VideoPlaybackState.PLAYING else VideoPlaybackState.PAUSED)
+                            }
+                            listener?.onPlayWhenReadyChanged(playWhenReady, reason)
+                        }
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                when (playbackState) {
-                    Player.STATE_BUFFERING -> {
-                        Log.d(TAG, "STATE_BUFFERING: 触发缓冲状态处理")
-                        currentCoverView?.onBufferingState()
-                    }
-                    Player.STATE_READY -> {
-                        Log.d(TAG, "STATE_READY: 恢复就绪播放，隐去缓冲动效")
-                        currentCoverView?.onReadyState()
-                    }
-                    else -> {}
+                        override fun onRenderedFirstFrame() {
+                            if (!isFirstFrameRendered) {
+                                isFirstFrameRendered = true
+                                currentCoverView?.onFirstFrameRendered()
+                                onFirstFrameRendered?.invoke()
+                            } else {
+                                currentCoverView?.onFirstFrameRendered()
+                            }
+                            listener?.onRenderedFirstFrame()
+                        }
+
+                        override fun onPlayerError(error: PlaybackException) {
+                            Log.e(TAG, "ExoPlayer 播放异常: ${error.errorCodeName}", error)
+                            audioCoordinator.abandonDuckFocus()
+                            currentCoverView?.onVideoBufferingEnd()
+                            emitState(VideoPlaybackState.ERROR)
+                            onError?.invoke(VideoPlayerError.from(error))
+                            listener?.onPlayerError(error)
+                        }
+                    })
                 }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                Log.e(TAG, "Feed 播放异常: ${error.errorCodeName}", error)
-            }
-        })
-
-        listener?.let { newPlayer.addListener(it) }
-        videoView?.player = newPlayer
-        player = newPlayer
-    }
-
-    fun releasePlayer() {
-        player?.let { p ->
-            try {
-                videoView?.player = null
-                p.stop()
-                p.release()
-            } catch (e: Throwable) {
-                Log.e(TAG, "安全释放 ExoPlayer 发生捕获可忽略异常: ${e.message}", e)
-            } finally {
-                player = null
-            }
         }
     }
 
     /**
-     * 显式销毁管理器：从 [Lifecycle] 移除观察者、释放底层 ExoPlayer，并清空 View 与媒体源引用。
-     *
-     * 本方法幂等，重复调用安全且不会抛出异常。
-     * 宿主必须在页面/实例销毁时调用 `destroy()`（例如 Compose 的 `DisposableEffect.onDispose`），
-     * 否则将持续持有 [LifecycleOwner] 与 Media3 资源并引发内存泄漏。
+     * 绑定外部 Media3 [PlayerView]（用于无预设 Overlay 宿主或自定义 View 复用）。
      */
-    fun destroy() {
+    fun attachPlayerView(playerView: PlayerView?) {
+        if (isDestroyed) return
+        initPlayerIfNeeded()
+        if (this.videoView != null && this.videoView !== playerView) {
+            this.videoView?.player = null
+        }
+        this.videoView = playerView
+        playerView?.let { pv ->
+            pv.useController = false
+            pv.resizeMode = scaleMode.toMedia3ResizeMode()
+            pv.player = exoPlayer
+        }
+    }
+
+    internal fun attachCoverView(coverView: FeedCoverPlayerView?) {
+        if (this.currentCoverView !== coverView) {
+            this.currentCoverView?.playerView?.player = null
+        }
+        this.currentCoverView = coverView
+        coverView?.setScaleMode(scaleMode)
+        attachPlayerView(coverView?.playerView)
+    }
+
+    /**
+     * 纯播放器设置并加载片源（支持自定义 cacheKey，无 View 绑定时亦可独立音频/缓冲准备）。
+     */
+    @JvmOverloads
+    fun setSource(
+        url: String,
+        cacheKey: String? = null,
+        autoPlay: Boolean = true
+    ) {
+        if (isDestroyed || url.isBlank()) return
+        val mediaSource = FeedMediaHelper.createMediaSource(appContext, Uri.parse(url), cacheKey)
+        startMediaSource(mediaSource, autoPlay)
+    }
+
+    internal fun playVideoFromUrl(
+        coverView: FeedCoverPlayerView,
+        url: String,
+        cacheKey: String? = null
+    ) {
+        if (isDestroyed) return
+        attachCoverView(coverView)
+        coverView.showCover()
+        coverView.showBuffering()
+        setSource(url, cacheKey = cacheKey, autoPlay = true)
+    }
+
+    @JvmOverloads
+    fun playVideoFromUrl(
+        playerView: PlayerView,
+        url: String,
+        cacheKey: String? = null
+    ) {
+        if (isDestroyed) return
+        currentCoverView = null
+        attachPlayerView(playerView)
+        setSource(url, cacheKey = cacheKey, autoPlay = true)
+    }
+
+    fun playVideoFromRaw(playerView: PlayerView, @RawRes rawRes: Int) {
+        if (isDestroyed) return
+        currentCoverView = null
+        attachPlayerView(playerView)
+        val mediaSource = FeedMediaHelper.createRawMediaSource(appContext, rawRes)
+        startMediaSource(mediaSource, autoPlay = true)
+    }
+
+    private fun startMediaSource(mediaSource: MediaSource, autoPlay: Boolean) {
+        initPlayerIfNeeded()
+        val player = exoPlayer ?: return
+        isFirstFrameRendered = false
+        lastMediaSource = mediaSource
+        player.repeatMode = if (isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        player.volume = if (isMuted) 0f else 1f
+        player.setMediaSource(mediaSource)
+        player.playbackParameters = PlaybackParameters(currentSpeed)
+        player.playWhenReady = autoPlay
+        applyAudioPolicy()
+        emitState(VideoPlaybackState.BUFFERING)
+        player.prepare()
+    }
+
+    fun play() {
+        exoPlayer?.let {
+            it.playWhenReady = true
+            it.play()
+            audioCoordinator.updatePlaybackFocus(audioPolicy, isMuted, true)
+        }
+    }
+
+    fun pause() {
+        exoPlayer?.let {
+            it.pause()
+            audioCoordinator.abandonDuckFocus()
+            if (playbackState == VideoPlaybackState.PLAYING) {
+                emitState(VideoPlaybackState.PAUSED)
+            }
+        }
+    }
+
+    fun stop() {
+        exoPlayer?.let {
+            it.stop()
+            audioCoordinator.abandonDuckFocus()
+            emitState(VideoPlaybackState.IDLE)
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        exoPlayer?.seekTo(positionMs.coerceAtLeast(0L))
+    }
+
+    @JvmOverloads
+    fun preloadNextVideo(videoUrl: String?, cacheKey: String? = null) {
+        FeedMediaHelper.preloadNextVideo(appContext, videoUrl, cacheKey)
+    }
+
+    fun preloadBidirectional(prevVideoUrl: String?, nextVideoUrl: String?) {
+        FeedMediaHelper.preloadBidirectional(appContext, prevVideoUrl, nextVideoUrl)
+    }
+
+    fun setSpeed(speed: Float) {
+        if (isDestroyed || !speed.isFinite() || speed <= 0f) return
+        val target = speed.coerceIn(0.5f, 3.0f)
+        currentSpeed = target
+        exoPlayer?.playbackParameters = PlaybackParameters(target)
+    }
+
+    fun currentSpeed(): Float = currentSpeed
+
+    val currentPositionMs: Long
+        get() = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+
+    val bufferedPositionMs: Long
+        get() = exoPlayer?.bufferedPosition?.coerceAtLeast(0L) ?: 0L
+
+    val durationMs: Long
+        get() = exoPlayer?.duration?.takeIf { it > 0L } ?: 0L
+
+    val isPlaying: Boolean
+        get() = exoPlayer?.isPlaying == true
+
+    /**
+     * 释放内部 ExoPlayer 硬件资源（不移除 lifecycleObserver，如需彻底销毁请调用 [release]）。
+     */
+    fun releasePlayer() {
+        try {
+            audioCoordinator.abandonDuckFocus()
+            exoPlayer?.release()
+        } catch (e: Throwable) {
+            Log.e(TAG, "ExoPlayer 释放异常: ${e.message}", e)
+        } finally {
+            exoPlayer = null
+        }
+    }
+
+    /**
+     * 彻底销毁并释放独立播放器实例，幂等安全。
+     */
+    fun release() {
         if (isDestroyed) return
         isDestroyed = true
         try {
-            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            lifecycleOwner?.lifecycle?.removeObserver(lifecycleObserver)
         } catch (e: Throwable) {
             Log.e(TAG, "移除 LifecycleObserver 失败: ${e.message}", e)
         }
@@ -160,111 +379,16 @@ class FeedPlayerManager(
         videoView = null
         currentCoverView = null
         lastMediaSource = null
-    }
-
-    fun playVideoFromCoverView(coverView: FeedCoverPlayerView, videoUrl: String) {
-        if (isDestroyed) return
-        currentCoverView = coverView
-        coverView.resetPlayerState()
-        playVideoFromUrl(coverView.playerView, videoUrl)
-    }
-
-    fun playVideoFromCoverViewRaw(coverView: FeedCoverPlayerView, @RawRes rawRes: Int) {
-        if (isDestroyed) return
-        currentCoverView = coverView
-        coverView.resetPlayerState()
-        playVideoFromRaw(coverView.playerView, rawRes)
-    }
-
-    fun playVideoFromRaw(playerView: PlayerView, @RawRes videoRaw: Int) {
-        val mediaSource = FeedMediaHelper.createRawMediaSource(playerView.context, videoRaw)
-        playVideoFromMediaSource(playerView, mediaSource)
-    }
-
-    fun playVideoFromUrl(playerView: PlayerView, videoUrl: String) {
-        val mediaSource = FeedMediaHelper.createMediaSource(playerView.context, Uri.parse(videoUrl))
-        playVideoFromMediaSource(playerView, mediaSource)
-    }
-
-    fun playVideoFromMediaSource(newPlayerView: PlayerView, newMediaSource: MediaSource) {
-        if (isDestroyed) return
-        if (player == null) {
-            initializePlayer()
-        }
-        player?.let {
-            it.setMediaSource(newMediaSource)
-            it.prepare()
-            it.setPlaybackSpeed(playbackSpeed)
-            PlayerView.switchTargetView(it, videoView, newPlayerView)
-        }
-        lastMediaSource = newMediaSource
-        videoView = newPlayerView
+        onStateChanged = null
+        onFirstFrameRendered = null
+        onError = null
+        emitState(VideoPlaybackState.IDLE)
     }
 
     /**
-     * 静默后台队列预加载 (Preload Queue)：
-     * 提前把下一个视频的前 2MB 缓存在磁盘中
+     * [release] 的兼容别名。宿主必须在页面或实例销毁时调用以解除 Lifecycle 观察并释放 Media3 资源。
      */
-    fun preloadNextVideo(nextVideoUrl: String?) {
-        FeedMediaHelper.preloadNextVideo(context, nextVideoUrl)
-    }
-
-    /**
-     * 🚀 工业级双向预加载队列 (Bidirectional Preload Queue)：
-     * 上下双向智能预热，无论向上滑还是向下滑切页全部 0ms 秒播！
-     */
-    fun preloadBidirectional(prevVideoUrl: String?, nextVideoUrl: String?) {
-        FeedMediaHelper.preloadBidirectional(context, prevVideoUrl, nextVideoUrl)
-    }
-
-    val exoPlayer: ExoPlayer? get() = player
-
-    /**
-     * 当前设定的 Feed 播放倍速（默认 `1.0f`，有效范围 `0.5f..3.0f`）。
-     */
-    val currentSpeed: Float get() = playbackSpeed
-
-    /**
-     * 设置 Feed 播放倍速，自动将输入 clamp 至 `0.5f..3.0f`，并在换集及播放器重建后持续生效。
-     * 宿主可直接调用此 API 替代直接操作底层 `ExoPlayer.setPlaybackSpeed`。
-     * - 非有限值（`NaN` / `Infinity`）或 `<= 0f` 会被忽略并打印告警日志；
-     * - 管理器已销毁时直接忽略；
-     * - 当底层 `ExoPlayer` 尚未创建时仅记录目标倍速，不会强行创建播放器。
-     */
-    fun setSpeed(speed: Float) {
-        if (isDestroyed) return
-        if (!speed.isFinite() || speed <= 0f) {
-            Log.w(TAG, "忽略非法播放倍速: $speed")
-            return
-        }
-        val clamped = speed.coerceIn(MIN_SPEED, MAX_SPEED)
-        playbackSpeed = clamped
-        player?.setPlaybackSpeed(clamped)
-    }
-
-    fun seekTo(positionMs: Long) {
-        player?.seekTo(positionMs.coerceAtLeast(0))
-    }
-
-    fun pause() {
-        player?.pause()
-    }
-
-    fun play() {
-        player?.play()
-    }
-
-    fun isPlaying(): Boolean = player?.isPlaying == true
-
-    fun getCurrentPosition(): Long = player?.currentPosition?.coerceAtLeast(0) ?: 0L
-
-    fun getBufferedPosition(): Long = player?.bufferedPosition?.coerceAtLeast(0) ?: 0L
-
-    fun getDuration(): Long = player?.duration?.coerceAtLeast(0) ?: 0L
-
-    companion object {
-        private const val TAG = "FeedPlayerManager"
-        private const val MIN_SPEED = 0.5f
-        private const val MAX_SPEED = 3.0f
+    fun destroy() {
+        release()
     }
 }
